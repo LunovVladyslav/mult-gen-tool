@@ -1,0 +1,135 @@
+# config.toml — Studio Orchestrator
+# Central configuration. Read by scripts/doctor.py (Stage 1) and the orchestrator
+# (Stage 2+). Paths are relative to the repo root unless absolute. Use forward
+# slashes on Windows.
+
+[paths]
+workspace    = "workspace"        # per-job folders: workspace/<job_id>/
+assets       = "assets"           # artwork + license registry
+datasets     = "datasets"         # training material (Stage 9)
+# DAW exchange folder — `export` copies selected takes here for drag-and-drop
+# into Cubase. CHANGE THIS to a real folder on your machine (see SETUP.md).
+daw_exchange = "C:/Users/vlady/Music/StudioOrchestrator/exchange"
+
+[bin]
+# Explicit executable paths so doctor.py and the runners don't depend on the shell
+# PATH or a `conda init`'d profile. Empty string = resolve on PATH.
+# Miniconda was installed here by winget (Anaconda.Miniconda3):
+conda  = "C:/Users/vlady/miniconda3/Scripts/conda.exe"
+# ffmpeg is on PATH after a shell restart; set an absolute path here to override.
+ffmpeg = ""
+
+[daw]
+# Exchange is file-based; the DAW is never driven live (SPEC §3.3).
+# Copying selected takes to [paths].daw_exchange is the DAW-agnostic baseline and always runs.
+# `write_rpp` additionally generates a REAPER project placing those takes on named tracks.
+write_rpp    = true
+project_name = "session.rpp"
+
+[gpu]
+# RTX 5070 Laptop, Blackwell, sm_120, 8 GB VRAM. 8 GB is the dominant constraint.
+expected_capability = [12, 0]     # sm_120 — doctor.py checks this explicitly
+physical_vram_mb    = 8192
+vram_budget_mb      = 7168        # usable budget; leave headroom for the driver
+
+[analysis]
+# Post-generation measurement of a take (SPEC §6.2: duration_sec, bpm_measured, key).
+# Runs as a subprocess in a tool env — the orchestrator never imports audio libraries (§3.1).
+enabled = true
+env     = "tools/basicpitch/env"   # librosa lives here, installed as a basic-pitch dependency
+# bpm_drift is the percent deviation from the requested bpm. Diffusion does not hold a click
+# perfectly (§11) and the error accumulates over a long take; above this threshold the take is
+# unusable for MIDI replacement and the UI must flag it (§6.2).
+#
+# Calibrated against the estimator's own noise floor, not guessed: on a synthesized *perfect*
+# click librosa reported 129.2 for 128 bpm (0.94% "drift") and 90.67 for 90 (0.74%). A 1.0%
+# threshold therefore sat inside the measurement error and would flag flawless takes. 2.5%
+# clears that floor while still catching drift that actually breaks MIDI replacement.
+# For reference, the first real 8 s stemgen measured 127.84 against 128 — 0.13%.
+bpm_drift_pct_threshold = 2.5
+
+[runner]
+# Per-step timeout (seconds). Steps run strictly sequentially, one worker only.
+default_timeout_sec = 1800
+
+[runner.timeouts]
+# Per-op overrides. 0 = no local timeout (e.g. remote-only ops).
+stemgen        = 2400
+arrange        = 2400
+longform       = 5400
+visualize_long = 7200
+train_lora     = 0
+
+[acestep]
+# ACE-Step 1.5 serves stemgen + arrange (+ future modes). 4B XL may not fit 8 GB
+# (SPEC §11) — default to 2B.
+default_decoder = "2b"            # "2b" | "4b"
+
+[master]
+# Master loudness is a parameter, not a constant (SPEC §8.4).
+default_lufs = -14.0              # regular tracks (YouTube attenuates louder masters)
+ambient_lufs = -18.0             # ambient / sleep presets use -18 to -20
+
+[cost]
+# Cost limits guard the remote runner (Stage 8). Local runs are $0.
+max_usd_per_job   = 5.0
+max_usd_per_month = 100.0
+
+[execution]
+# Ops that run remotely (Stage 8). Iterative work stays local by design.
+ops_remote = ["train_lora"]
+
+# --- Tool registry -----------------------------------------------------------
+# One entry per ML tool. `kind`:
+#   torch-gpu : own conda env, torch built for cu128, needs CUDA
+#   cpu-env   : own conda env, CPU-only (no CUDA check)
+#   cpu-main  : runs in the orchestrator (base) env, no separate env
+#   binary    : a system executable on PATH
+# doctor.py iterates these. `imports` are import-checked inside the tool's env.
+#
+# IMPORTANT: list the module the tool actually EXECUTES, not just its top-level package.
+# A shallow `import demucs` succeeded while `python -m demucs` was broken by a missing
+# numpy — doctor reported green for an unusable env (found and fixed in Stage 3).
+
+[[tools]]
+name    = "acestep"               # serves ops: stemgen, arrange (one tool, many ops)
+env     = "tools/acestep/env"
+kind    = "torch-gpu"
+imports = ["torch", "torchaudio", "acestep.inference"]  # the module cli.py actually loads
+# The ACE-Step 1.5 checkout lives outside this repo; the wrapper reads it as ACESTEP_REPO.
+# NOTE: this env needs Python 3.11 (the Windows flash-attn wheel is cp311-only) and the
+# upstream-pinned torch 2.7.1+cu128 — deliberately different from the other tool envs.
+repo    = "C:/Users/vlady/Desktop/ace/ace-step-1.5/ACE-Step-1.5"
+
+[[tools]]
+name    = "rvc"                    # serves op: voice
+env     = "tools/rvc/env"
+kind    = "torch-gpu"
+# Implementation is **seed-vc**, not RVC: rvc-python pins fairseq==0.12.2 and numpy<=1.23.5,
+# which do not fit this stack — the blocker SPEC §11 anticipated, and §11 permits the swap.
+# seed-vc is zero-shot (a reference clip replaces a trained model) and needs only torch>=2.1.
+# The slot name stays `rvc` because SPEC §4 names the adapter that.
+imports = ["torch", "torchaudio", "seed_vc.inference"]  # the module the CLI actually loads
+
+[[tools]]
+name    = "demucs"                # serves op: separate (third-party material only)
+env     = "tools/demucs/env"
+kind    = "torch-gpu"
+imports = ["torch", "torchaudio", "demucs.separate"]  # .separate = what `python -m demucs` loads
+
+[[tools]]
+name    = "basicpitch"           # serves op: transcribe (onnxruntime backend)
+env     = "tools/basicpitch/env"
+kind    = "cpu-env"
+imports = ["basic_pitch.inference", "pretty_midi"]  # .inference = the real predict path
+
+[[tools]]
+name    = "matchering"           # serves op: master (CPU only, no torch)
+env     = "tools/matchering/env"
+kind    = "cpu-env"
+imports = ["matchering"]
+
+[[tools]]
+name   = "video"                 # serves ops: visualize, visualize_long, bed
+kind   = "binary"
+binary = "ffmpeg"

@@ -1,0 +1,29 @@
+# SPEC §9 Stage 4: "stemgen drums + bass + pads against one reference"
+#
+# Every part is generated against the SAME reference riff, never against the previous part —
+# that is what §3.2 means by generating parts natively instead of splitting a mix. So no step
+# here takes a source_step: each one conditions on the job's `reference` input.
+#
+# Note on "pads": ACE-Step has no `pads` track. Its vocabulary is vocals, backing_vocals, drums,
+# bass, guitar, keyboard, percussion, strings, synth, fx, brass, woodwinds — so pad material is
+# `synth` (or `strings`). Override `instruments` to pick something else.
+name: riff_to_arrangement
+description: Generate complementary parts against one recorded riff.
+
+inputs:
+  reference: required   # the riff; absolute paths are ingested into the job
+
+vars:
+  instruments: [drums, bass, synth]
+  bpm:      null        # supply to keep the parts on your grid; null lets ACE-Step decide
+  duration: null
+  caption:  null        # a real description beats the adapter's minimal default
+
+steps:
+  - op: stemgen
+    for_each: instruments
+    params:
+      target_instrument: ${item}
+      bpm: ${bpm}
+      duration: ${duration}
+      caption: ${caption}

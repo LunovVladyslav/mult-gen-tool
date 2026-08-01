@@ -1,0 +1,10 @@
+# RVC (retrieval-based voice conversion). Serves op: voice (timbre only — SPEC §8.3).
+#
+# INSTALL ORDER (see SETUP.md): torch + torchaudio for cu128 FIRST, then this file.
+# Do NOT list torch here.
+#
+# WARNING (SPEC §11): fairseq is the most likely install blocker on current Python.
+# If it resists for more than ~1 hour, switch this tool to Seed-VC or Applio (newer
+# dependency trees, comparable singing quality) and update tools/rvc/ accordingly.
+#
+# TODO(stage-3): pin the working RVC (or Seed-VC/Applio) dependency set.

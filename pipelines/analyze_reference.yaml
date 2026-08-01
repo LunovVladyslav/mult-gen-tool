@@ -1,0 +1,24 @@
+# SPEC §9 Stage 4: "separate (the only place Demucs is used)"
+#
+# *** THIRD-PARTY MATERIAL ONLY — SPEC §3.2. ***
+# This is the one and only preset permitted to run Demucs, and it exists for studying reference
+# tracks. Never point it at your own generated audio: generating a mix and splitting it
+# compounds artifacts twice — diffusion smears transients, then separation adds bleed and phase
+# error. That is precisely why `stemgen` generates parts natively instead.
+name: analyze_reference
+description: Split a third-party reference track into stems for study.
+
+inputs:
+  reference: required   # someone else's track, for analysis
+
+vars:
+  model: htdemucs_ft    # pinned by SPEC Stage 3
+  segment: 7            # chunk size; the knob that keeps separation inside 8 GB
+  device: cuda
+
+steps:
+  - op: separate
+    params:
+      model: ${model}
+      segment: ${segment}
+      device: ${device}

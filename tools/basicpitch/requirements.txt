@@ -1,0 +1,11 @@
+# Spotify basic-pitch. Serves op: transcribe (audio stem -> MIDI).
+# TensorFlow/ONNX based — NOT torch, so there is NO cu128 step for this env (SETUP.md).
+# Stem input only; the adapter warns if the input looks like a full mix (SPEC §8.1).
+basic-pitch==0.4.0
+# Runs on onnxruntime (no TensorFlow needed; the TF/CoreML/TFLite warnings are harmless).
+#
+# resampy: basic-pitch 0.4.0 declares `resampy<0.4.3`, but 0.4.2 imports `pkg_resources`,
+# which setuptools 81+ (conda-forge default) no longer ships -> basic_pitch.inference fails
+# to import. 0.4.3 only replaces that import; the resample API basic-pitch uses is unchanged.
+# We deliberately override the upper pin. pip will warn about the conflict; that is expected.
+resampy>=0.4.3

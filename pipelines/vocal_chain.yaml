@@ -1,0 +1,31 @@
+# SPEC §9 Stage 4: "voice → master"
+#
+# §8.3 governs the input to this preset: `voice` replaces timbre only. The pitch contour is
+# taken from the source and passed through, so an out-of-tune take stays out of tune. Correct
+# the pitch BEFORE submitting — in REAPER, by rendering the track with a correction plugin
+# ("Apply track/take FX to items as new take"), which is the same mechanism the ReaScript
+# already uses to render MIDI. There is deliberately no pitch-correction op in §5.
+#
+# `voice_reference` is required: the implementation (seed-vc) is zero-shot, so no model needs
+# training, but there must still be a few seconds of the voice being converted towards.
+name: vocal_chain
+description: Convert a corrected vocal to a target voice, then master it.
+
+inputs:
+  reference: required   # the vocal, already pitch-corrected
+
+vars:
+  voice_reference: null   # REQUIRED: a short clip of the target voice
+  transpose: 0            # range fitting in semitones — NOT pitch correction
+  lufs: -14.0             # §8.4 default for normal tracks
+
+steps:
+  - op: voice
+    params:
+      voice_reference: ${voice_reference}
+      transpose: ${transpose}
+
+  - op: master
+    params:
+      source_step: previous
+      lufs: ${lufs}

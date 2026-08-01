@@ -1,0 +1,27 @@
+# SPEC §9 Stage 4: "transcribe each transient stem"
+#
+# §8.1: transcription needs a STEM, never a mix — a mix yields unusable MIDI.
+#
+# Measured caveat worth knowing before you run this: basic-pitch detects **pitch**, and drums
+# have none. Transcribing a drum stem returns whatever tonal content leaked into it, not the
+# groove (observed: a drum take produced power chords). Keep this preset to pitched material —
+# bass, guitar, keyboard, strings — and handle percussion the way §8.2 intends, by replaying it
+# from a sampler rather than from a transcription.
+name: parts_to_midi
+description: Transcribe pitched stems to MIDI drafts for replay through a VSTi.
+
+inputs:
+  # one job input per stem; `stems` lists which input keys to transcribe
+  reference: required
+
+vars:
+  stems: [reference]
+  bpm:   null   # stamped onto the MIDI; without it basic-pitch writes a hardcoded 120 bpm
+                # and the notes drift off the bar grid
+
+steps:
+  - op: transcribe
+    for_each: stems
+    params:
+      input_key: ${item}
+      bpm: ${bpm}

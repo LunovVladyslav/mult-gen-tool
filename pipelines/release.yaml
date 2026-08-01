@@ -1,0 +1,30 @@
+# SPEC §9 Stage 4: "master → visualize"
+#
+# The last mile: a finished mix in, an uploadable mp4 out.
+#
+# §8.4 — loudness is a parameter, not a constant. -14 LUFS is the default because YouTube
+# attenuates anything louder without any gain in perceived loudness, so pushing higher costs
+# dynamics and buys nothing. Ambient material wants -18 to -20; see ambient_longform.
+name: release
+description: Master a finished mix and render an upload-ready video.
+
+inputs:
+  reference: required   # the mix to master
+  image: required       # cover art
+
+vars:
+  lufs: -14.0
+  reference_audio: null  # optional mastering reference to match tone/dynamics against
+  fps: 5                 # nothing moves in a still render; more frames only cost bytes
+
+steps:
+  - op: master
+    params:
+      lufs: ${lufs}
+      reference_audio: ${reference_audio}
+
+  # `image` is a job *input*, not a preset var — the adapter reads it from inputs.
+  - op: visualize
+    params:
+      source_step: previous
+      fps: ${fps}

@@ -1,0 +1,32 @@
+{
+  "name": "vc",
+  "version": "14.5",
+  "build": "h1b7c187_39",
+  "build_number": 39,
+  "channel": "https://conda.anaconda.org/conda-forge/win-64",
+  "subdir": "win-64",
+  "fn": "vc-14.5-h1b7c187_39.conda",
+  "md5": "2eacea63f545b97342da520df6854276",
+  "url": "https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h1b7c187_39.conda",
+  "sha256": "17693b60cb54f80c60275f003f3bfc1b128af56dbfd65c4fae37c64eeb755ce1",
+  "depends": [
+    "vc14_runtime >=14.51.36231"
+  ],
+  "constrains": [],
+  "track_features": "vc14",
+  "license": "BSD-3-Clause",
+  "timestamp": 1781320968457,
+  "size": 20362,
+  "_requested_specs": [],
+  "package_tarball_full_path": "C:\\Users\\vlady\\miniconda3\\pkgs\\vc-14.5-h1b7c187_39.conda",
+  "extracted_package_dir": "C:\\Users\\vlady\\miniconda3\\pkgs\\vc-14.5-h1b7c187_39",
+  "files": [],
+  "paths_data": {
+    "paths_version": 1,
+    "paths": []
+  },
+  "link": {
+    "source": "C:\\Users\\vlady\\miniconda3\\pkgs\\vc-14.5-h1b7c187_39",
+    "type": 1
+  }
+}

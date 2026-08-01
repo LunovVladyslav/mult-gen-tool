@@ -1,0 +1,36 @@
+# tool environments (conda prefix envs live inside each tool folder)
+tools/*/env/
+.venv/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# job workspace — manifest.json is the source of truth and IS committed if desired,
+# but generated audio/video/logs are not
+workspace/*/input/
+workspace/*/output/
+workspace/*/logs/
+
+# large media & model weights
+*.wav
+*.mp3
+*.flac
+*.aiff
+*.mp4
+*.mov
+*.mid
+*.ckpt
+*.safetensors
+*.pth
+*.onnx
+models/
+
+# logs
+*.log
+
+# os
+Thumbs.db
+.DS_Store

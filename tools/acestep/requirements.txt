@@ -1,0 +1,7 @@
+# ACE-Step 1.5 (ace-step/ACE-Step-1.5). Serves ops: stemgen, arrange (+ future modes).
+#
+# INSTALL ORDER (see SETUP.md): torch + torchaudio for cu128 FIRST, then this file.
+# Do NOT list torch here — that risks pip re-resolving it to an incompatible cu126 build.
+#
+# TODO(stage-3): pin the real ACE-Step 1.5 dependency set (or an editable install of
+# the repo) against the environment measured in Stage 0.

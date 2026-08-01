@@ -1,0 +1,5 @@
+# Matchering — reference-based mastering. Serves op: master. CPU only (no torch).
+# Its own conda env at tools/matchering/env (kind = cpu-env). No run wrapper yet — the
+# master adapter (Stage 3) will invoke it via a small runner script.
+matchering
+# TODO(stage-3): pin the version; confirm the LUFS-target invocation (SPEC §8.4).

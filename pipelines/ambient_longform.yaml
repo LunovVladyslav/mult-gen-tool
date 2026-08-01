@@ -1,0 +1,66 @@
+# SPEC §9 Stage 4: "arrange ×N (fixed key/bpm) → bed → longform → master(−18 LUFS) → visualize_long"
+#
+# *** NOT YET RUNNABLE END TO END. ***
+# `bed` and `longform` are still StubAdapter — they implement the §8.5 algorithm, which is more
+# than a command to wrap:
+#     1. 8-12 takes of 3-5 min: same prompt, fixed key and bpm, different seeds
+#     2. analyse each: key, LUFS, spectral centroid
+#     3. order by spectral proximity — adjacent segments must not jump in brightness
+#     4. equal-power crossfades, 20-40 s
+#     5. a continuous bed layer across the entire output
+#     6. slow global filter automation over the full duration
+# Step 5 is the one that matters: without a continuous background layer the joins stay audible
+# even at 40-second crossfades. Submitting this preset today runs the real `arrange`, `master`
+# and `visualize_long` steps and placeholder files for `bed`/`longform`.
+#
+# Why the key and bpm are pinned across every take: §6.2 — takes in different keys collide
+# across a crossfade and no fade length hides it.
+#
+# §8.4: ambient sits at -18 to -20 LUFS, not -14.
+# §8.6: the video is a short seamless loop plus -stream_loop, never a frame-by-frame render.
+name: ambient_longform
+description: Generate many take-length pieces and weave them into one long ambient track.
+
+inputs:
+  loop_video: required   # a short seamless clip; first and last frame identical
+
+vars:
+  takes: 8               # §8.5 wants 8-12
+  duration: 240          # seconds per take (§8.5: 3-5 min)
+  caption: "slow evolving ambient texture, soft and sustained"
+  keyscale: "A minor"    # fixed across every take, deliberately
+  bpm: 60
+  lufs: -18.0            # §8.4 ambient target
+  crossfade_sec: 30      # §8.5 wants 20-40 s
+
+steps:
+  - op: arrange
+    repeat: ${takes}
+    params:
+      mode: text2music
+      caption: ${caption}
+      keyscale: ${keyscale}
+      bpm: ${bpm}
+      duration: ${duration}
+
+  - op: bed
+    params:
+      source_step: first:arrange
+      duration: ${duration}
+
+  - op: longform
+    params:
+      source_steps: all:arrange   # every generated take feeds the weave (§8.5 step 3)
+      bed_step: previous          # the continuous layer that hides the joins (§8.5 step 5)
+      crossfade_sec: ${crossfade_sec}
+
+  - op: master
+    params:
+      source_step: previous
+      lufs: ${lufs}
+
+  # `loop_video` is a job *input*, not a preset var — the adapter reads it from inputs, so it
+  # is not substituted here.
+  - op: visualize_long
+    params:
+      source_step: previous

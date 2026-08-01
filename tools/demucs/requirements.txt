@@ -1,0 +1,9 @@
+# Demucs (htdemucs_ft). Serves op: separate — THIRD-PARTY reference material ONLY (SPEC §3.2).
+# Must never appear in a preset that processes the user's own recordings.
+#
+# INSTALL ORDER (see SETUP.md): torch + torchaudio for cu128 FIRST, then this file.
+# Do NOT list torch here.
+demucs==4.1.0
+# demucs 4.1.0 imports numpy but does NOT declare it, and torch 2.11 no longer pulls it in.
+# Without this the package imports but `python -m demucs` dies (verified Stage 3).
+numpy
