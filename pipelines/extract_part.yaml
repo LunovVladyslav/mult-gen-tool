@@ -1,0 +1,33 @@
+# SPEC §5: `extract` — generative isolation of one named instrument.
+#
+# *** NOT a better `separate`. *** ACE-Step's extract is **diffusion**: it does not cut a part
+# out of the mix, it generates a plausible isolated take of what it hears. It will sound
+# convincing and still not be what was actually played. For clean stems use `analyze_reference`
+# (Demucs), which invents nothing.
+#
+# What extract has instead is **vocabulary**: twelve named instruments against Demucs's four.
+# Anything Demucs folds into `other` — guitar, keyboard, strings, synth, brass, woodwinds,
+# percussion, fx — extract can name and pull out on its own.
+#
+# §3.2 applies here too, and for the same reason: running a diffusion model over generated audio
+# compounds artifacts twice. Reference material and real recordings only.
+name: extract_part
+description: Isolate one named instrument from a mix (generative, not surgical).
+
+inputs:
+  reference: required   # the mix — third-party or a real recording, never generated audio
+
+vars:
+  # vocals, backing_vocals, drums, bass, guitar, keyboard,
+  # percussion, strings, synth, fx, brass, woodwinds
+  instruments: [guitar]
+  bpm:  null
+  variants: 1           # a second opinion is cheap and this task is a guess by nature
+
+steps:
+  - op: extract
+    for_each: instruments
+    params:
+      target_instrument: ${item}
+      bpm: ${bpm}
+      variants: ${variants}

@@ -14,6 +14,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **The SPA is cancelled, not deferred** (SPEC §9 Stage 5, amended; Stage 6/Tauri went with it). The control surface is REAPER. The SPA's requirements moved rather than vanished — and the one it called "the central feature, not an extra", a take switcher on the lane, is **native REAPER takes**: `variants: N` on a step runs it N times with distinct seeds, each appending a take (§6.3), and the ReaScript loads them onto one item via `InsertMedia(file, 3)` so `T` cycles them. `POST /export?all_takes=true` returns every take's file; the generated `.RPP` always shows only the selected ones, or variants would stack at the same position.
 
+**A job id is a second-resolution timestamp plus two random bytes, and the directory is now
+claimed exclusively.** `create_job` used `mkdir(exist_ok=True)`, so a collision was *silent* —
+the second job adopted the first one's folder and overwrote its manifest, and the symptom was a
+caller polling its own job id and being told about someone else's steps. Measured: at 10 jobs a
+second the odds are 0.1%, but a test suite mints them in bursts (252 in one second here) where
+it reaches ~40%. Real generations are minutes apart, so this only ever bit test runs.
+
 **Windows sharing violations hit `manifest.json` on both sides.** `os.replace` raises PermissionError (WinError 5) when anything holds the destination open, so `Workspace.load()` *and* `save()` both retry with backoff. Guarding only the read side left the worker dying mid-job with `step: pending` and zero takes — intermittently, roughly one suite run in three, and invisibly until `_fail()` started writing tracebacks to `logs/job.log`. If a job ever fails with no takes, read that file first.
 
 **Stage 4 (presets) is done** — `app/pipelines.py` expands YAML in `pipelines/` into the same `steps` list a caller could write by hand, once at submission, so the manifest records concrete steps and editing a preset later cannot change what a finished job did. Expansion supports `vars` (overridable per job via `JobRequest.vars`), `${var}` substitution where a lone reference keeps the value's type and a null one drops the key so adapter defaults apply, `for_each`, `repeat`, and step references resolved by naming convention — **any param ending `_step` / `_steps`** takes `previous`, `first:<op>`, `last:<op>`, `all:<op>` or an int. `ambient_longform` expands correctly but cannot finish: `bed` and `longform` are stubs. Check `STUBBED_OPS` in `app/adapters/base.py` rather than assuming.
@@ -51,6 +58,7 @@ conda run -p ./env python scripts/stage3_transcribe_smoke.py  # real basic-pitch
 conda run -p ./env python scripts/stage3_liar_guard.py     # exit-0-with-no-output must fail
 conda run -p ./env python scripts/stage_reaper_export_test.py  # .RPP generation (no REAPER needed)
 conda run -p ./env python scripts/stage_reaper_api_test.py     # the API path the ReaScript uses
+conda run -p ./env python scripts/stage_reaper_ui_test.py      # every ReaScript's draw loop, headless
 conda run -p ./env python scripts/stage3_analysis_test.py      # §6.2 measurement vs known tempo
 conda run -p ./env python scripts/stage3_master_test.py        # LUFS target, measured independently
 conda run -p ./env python scripts/stage3_video_test.py         # visualize + the §8.6 loop rule
@@ -81,7 +89,15 @@ Two doctor gotchas already fixed, both worth knowing before adding a tool: a **c
 
 **ACE-Step 1.5 is checked out at `C:\Users\vlady\Desktop\ace\ace-step-1.5\ACE-Step-1.5`** (`config.toml` → `[[tools]] acestep.repo`, reaching the wrapper as `ACESTEP_REPO`). Its interface is documented from source in the `app/adapters/acestep.py` docstring; the essentials:
 - `cli.py` has **no generation flags** — everything is a TOML key passed via `-c`. **Without `-c` it opens an interactive wizard**, which in a subprocess would hang until the timeout.
-- `stemgen` → `task_type="lego"` + `lego_track`; `arrange` → `text2music`/`repaint`/`cover`. The riff goes in **`src_audio`**, not `reference_audio`.
+- `stemgen` → `task_type="lego"` + `lego_track`; `arrange` → `text2music`/`cover`/`repaint`; `extract` → `extract` + `extract_track`. The riff goes in **`src_audio`**, not `reference_audio`.
+- **`lego` and `cover` are not interchangeable, and confusing them looks like a broken model.** Their docs: `lego` = "generate a specific instrument track **in context of** existing audio" — the model writes its *own* notes alongside yours; `cover` = "**transform** existing audio while **maintaining structure**" — your notes, new timbre. Asking `lego` to re-voice a melody returns a *different* melody, and is behaving correctly. The panel exposes this as "Add a new part" vs "Transform this part".
+- **ACE-Step supports 10–600 s and nothing shorter** (`constants.py` `DURATION_MIN`/`DURATION_MAX`; their docs add "Short clips: 10-20 seconds minimum"). Below ten seconds it returns audio that stops a third of the way through, ignores the requested instrument, and sounds smeared. Every early take here was 7.5–8 s — the REAPER item's own length, passed through unchecked — and *every* symptom chased for hours (wrong timbre, drifting pitch, mushiness) had this single cause underneath it. The adapter now raises a sub-minimum request to 10 s and says so in the log; over 600 s is refused.
+- **Three upstream defaults actively sabotage a control surface, and none fail loudly:**
+  - `use_cot_caption=True` replaces the caption with the LM's paraphrase **unconditionally** (`dit_input_caption = lm_generated_metadata.get("caption", …)`, no guard for whether the user wrote one). Forced **off**. Note `skip_lm_tasks = {cover, repaint, extract}` — `lego` is *not* in it, so this bit `stemgen` specifically.
+  - `cover_noise_strength=0.0` is documented as "pure noise (no cover)", i.e. `cover` ignores the source and behaves like text2music. Defaulted to **0.7**.
+  - `inference_steps=8` / `shift=3.0` are turbo values on a base-only task (see below).
+  Metadata is the exception and is safe: `bpm`/`keyscale`/`timesignature`/`duration` are only filled in when the field is empty, so values imported from REAPER are never overridden.
+- **`extract` is diffusion, not separation** (§5, amended). It generates a plausible isolated take rather than cutting one out — `separate`/Demucs is what you want for clean stems. `extract` earns its place on vocabulary: twelve named instruments against Demucs's four, so anything Demucs folds into `other` can be named. §3.2's third-party-only rule applies to it for the same artifact-compounding reason.
 - Their `gpu_config.py` puts DiT **XL (4B) at 9.0 GB of weights**, so it cannot fit this 8 GB card — SPEC §11 confirmed with vendor numbers. Base DiT is 4.7 GB; a 7.96 GB card is their "tier3", whose defaults (CPU offload for DiT and LM, INT8) the adapter mirrors.
 - That env needs **Python 3.11 + torch 2.7.1+cu128**, unlike every other tool env (Python 3.10 + torch 2.11). Verify sm_120 right after installing torch, before pulling anything else.
 
@@ -107,6 +123,29 @@ Full reasoning lives in SPEC.md §3, §7, §10. The short version:
 - **Demucs (`separate`) is third-party reference material only** — never run it on the user's own generated audio. (§3.2)
 - **The DAW is never driven live.** The DAW is **REAPER** (amended — §3.3/§3.4 supersede the old Cubase rule). No OSC, no attaching to a running session. Exchange is file-based: the shared folder is the DAW-agnostic baseline and must work with no DAW installed; an optional generated `.RPP` places takes on named tracks. REAPER may call *our* API (a ReaScript client), but **no orchestrator logic lives in Lua**, and REAPER is never a hard dependency.
 - **Stems cannot be generated from MIDI.** ACE-Step has zero MIDI support; it conditions on audio + text + bpm/key/timesig. MIDI parts must be rendered to audio first — REAPER does that, not the orchestrator. (§8.9)
+
+**ReaScripts are testable, and now tested.** They only run inside REAPER, where a mistake is a
+modal error mid-session — so `reaper/test_imgui_headless.lua` mocks ReaImGui and REAPER and
+executes the whole widget tree, clicking one control per frame and walking every combo so
+branches behind a button actually draw. Its symbol table is read from ReaImGui's **own API
+dump** — a hand-written list would have to be right to be useful.
+
+**ReaImGui serves a different symbol set per requested API version, and the dump documents only
+the newest.** A bordered child is `ChildFlags_Border` at 0.9 and `ChildFlags_Borders` at 0.10;
+the panels requested `'0.9'`, I checked the name against the 0.10 dump, and it crashed on the
+first draw while the harness called it clean. Everything is now on **`require 'imgui' '0.10'`**
+(installed: 0.10.0.5), the harness parses each symbol's *since* version and refuses anything
+newer than the script asked for, and it **exits rather than validating a script whose API
+version the dump does not describe** — a green light against the wrong surface is worse than no
+test. `scripts/stage_reaper_ui_test.py` drives
+it over five states with fixtures built from the pydantic models. It found a real one
+immediately: the panel's **Check** button called `msg()`, defined only in the *dialog* script,
+so it raised a modal error every press. Three lessons worth keeping: the first version of the
+harness passed every mutant, because without simulated clicks the log viewer never drew —
+**verify a new test by breaking the code on purpose**; a mock that is too crude produces
+failures the user could never hit (`Master_GetTempo` returning nil), so functions that always
+return a number must return one; and **every ImGui stack must be balance-checked**, not just
+Begin/End — an unbalanced `PushStyleColor` silently tints whatever draws next.
 
 `reaper/` holds the ReaScript control surface (see its README). It drives `curl.exe` via `reaper.ExecProcess` because Lua has no HTTP, and gets results through `POST /export` (absolute paths) rather than being told the workspace layout. **`inputs` accept absolute paths** — `Workspace._ingest_inputs` copies them into the job and keeps the manifest relative, which is what lets any local client hand over a file it already has.
 

@@ -147,7 +147,8 @@ Operations map to adapters many-to-one. An adapter wraps a tool; an operation is
 | `arrange` | audio (opt.) + prompt + lyrics (opt.) | `arrangement.wav` | modes: `text2music`, `singing2accom`, `repaint` |
 | `voice` | audio | `voice_converted.wav` | timbre only — see 8.3 |
 | `transcribe` | audio (**a stem, not a mix**) | `midi/<name>.mid` | warn if input looks like a mix |
-| `separate` | audio | `stems/{vocals,drums,bass,other}.wav` | third-party material only |
+| `separate` | audio | `stems/{vocals,drums,bass,other}.wav` | Demucs; third-party material only |
+| `extract` | audio + `target_instrument` | `stems/<instrument>.wav` | *generative* isolation — see below |
 | `bed` | audio | `bed.wav` | seamless background layer |
 | `longform` | list of takes | `longform.wav` | see 8.5 for the algorithm |
 | `master` | audio + reference (opt.) | `master.wav` | LUFS target is a parameter |
@@ -156,6 +157,20 @@ Operations map to adapters many-to-one. An adapter wraps a tool; an operation is
 | `train_lora` | dataset | LoRA weights | runs remote (Stage 8) |
 
 `stemgen` is called N times against the same reference with different `target_instrument`. Each call is its own step with its own takes.
+
+**`extract` versus `separate` — they are not alternatives.** `separate` is Demucs, a dedicated
+separation model: it cuts an existing mix into four fixed stems and invents nothing.
+`extract` is ACE-Step's `extract` task, and it is **diffusion** — it does not surgically isolate a
+part, it *generates a plausible isolated take* of the instrument it hears. Consequences:
+
+- For clean stems, use `separate`. `extract` will sound convincing and still not be what was
+  actually played.
+- `extract` earns its place on **vocabulary**: twelve named instruments (guitar, keyboard,
+  strings, synth, brass, woodwinds, percussion, fx, …) against Demucs's four. Anything Demucs
+  folds into `other`, `extract` can name.
+- The §3.2 warning applies to it as well, and for the same reason: running it on generated audio
+  compounds diffusion artifacts twice. Reference material and real recordings only.
+- Base checkpoint only, like `stemgen` — upstream restricts `lego`/`extract`/`complete` to base.
 
 ---
 

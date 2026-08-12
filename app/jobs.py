@@ -15,6 +15,7 @@ import queue
 import secrets
 import shutil
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Optional
@@ -38,6 +39,11 @@ class JobManager:
         self._lock = threading.Lock()            # guards manifest read-modify-write
         self._subs: list["queue.Queue[dict]"] = []
         self._subs_lock = threading.Lock()
+        # What the single worker is chewing on right now. A take is only appended to the
+        # manifest once its run *finishes*, so during a generation the manifest says
+        # `status: running` and nothing else — no take, no log path. That is precisely the
+        # window a monitor exists to cover, so the running step is tracked in memory.
+        self._current: dict | None = None
         self._worker = threading.Thread(target=self._run_worker, name="worker", daemon=True)
         self._worker.start()
 
@@ -162,6 +168,9 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 — never let the worker die
                 self._fail(item[1] if len(item) > 1 else "?", exc)
             finally:
+                # A step that raised never reaches its own clear, and a monitor showing a
+                # phantom "running" forever is worse than showing nothing.
+                self._current = None
                 self._queue.task_done()
 
     def _process_job(self, job_id: str) -> None:
@@ -213,6 +222,11 @@ class JobManager:
         log_file = self.ws.log_path(job_id, i, step, n)
         job_dir = self.ws.job_dir(job_id)
         inputs = self._resolve_inputs(manifest, i)
+        self._current = {
+            "job_id": job_id, "step": i, "op": step.op, "take": n, "variant": variant,
+            "started_at": time.time(),
+            "log": log_file.relative_to(job_dir).as_posix(),
+        }
 
         # The orchestrator owns the seed: it is written into the tool's config AND into the take,
         # so the recorded value genuinely reproduces the run (SPEC §6.2). Previously a fresh
@@ -320,6 +334,7 @@ class JobManager:
             step.selected_take = n  # newest take selected by default (SPEC §6.3)
             step.status = "done" if code == 0 else "failed"
             self.ws.save(manifest)
+        self._current = None
         self._emit({"type": "step", "job_id": job_id, "step": i, "status": step.status, "take": n})
         return code
 

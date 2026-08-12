@@ -42,8 +42,21 @@ class Workspace:
         return self.job_dir(job_id) / "manifest.json"
 
     def create_job(self, req: JobRequest) -> Manifest:
-        job_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
-        jd = self.job_dir(job_id)
+        # A job id is a timestamp to the second plus two random bytes, so two jobs created in
+        # the same second collide once in ~65k. `exist_ok=True` made that collision silent:
+        # the second job adopted the first one's directory and overwrote its manifest, and the
+        # symptom was a caller polling its own job id and being told about someone else's
+        # steps. Claim the directory exclusively instead, and re-roll if it is taken.
+        for _ in range(20):
+            job_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+            jd = self.job_dir(job_id)
+            try:
+                jd.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise RuntimeError("could not allocate an unused job id after 20 attempts")
         for sub in ("input", "logs", "output"):
             (jd / sub).mkdir(parents=True, exist_ok=True)
         steps = [ManifestStep(op=s.op, params=dict(s.params)) for s in (req.steps or [])]

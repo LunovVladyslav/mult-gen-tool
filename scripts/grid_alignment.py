@@ -42,6 +42,22 @@ def main() -> int:
     idx = np.round(onsets / step)              # nearest grid slot for each onset
     dev = onsets - idx * step                  # signed: + = late, - = early
 
+    # Unwrap, or steady drift disappears. Deviation is relative to the *nearest* slot, so once a
+    # take slips past half a slot it wraps to the other side; fitting the wrapped values averages
+    # real drift to zero and misreports it as jitter. A track running 2.3% slow was reported here
+    # as having "no meaningful drift" until this was added.
+    half = step / 2
+    unwrapped, offset = [], 0.0
+    for i, d in enumerate(dev):
+        if i:
+            jump = d - dev[i - 1]
+            if jump < -half:
+                offset += step
+            elif jump > half:
+                offset -= step
+        unwrapped.append(d + offset)
+    dev = np.array(unwrapped)
+
     # Split the error into a fixed part and a growing part.
     slope, intercept = np.polyfit(onsets, dev, 1)
     residual = dev - (slope * onsets + intercept)

@@ -86,6 +86,31 @@ def main() -> int:
         print(f"  {bpm:g} bpm click -> measured {measured} ({drift}% drift), "
               f"{got['duration_sec']:.2f}s, key={got['key']}")
 
+    # --- float32 wav must still be analysed ------------------------------------
+    # ACE-Step writes pcm_f32le. Gating analysis on stdlib `wave` (integer PCM only) silently
+    # skipped every real take, so every generation came back with bpm_measured: null.
+    from app.analysis import looks_like_wav, wav_duration_sec
+    # A click, not a steady tone: a plain sine has no onsets, so a tempo of None there would be
+    # correct and would prove nothing about whether the analysis ran.
+    f32 = tmp / "float32.wav"
+    period = 60.0 / 120.0
+    subprocess.run(
+        [shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", f"aevalsrc=sin(2*PI*1000*t)*lt(mod(t\\,{period})\\,0.03):s=44100:d=8",
+         "-c:a", "pcm_f32le", "-ar", "48000", str(f32)],
+        check=True, capture_output=True)
+    assert looks_like_wav(f32), "float32 wav must be recognised as audio"
+    assert wav_duration_sec(f32) is None, "stdlib wave cannot read float32 — that is expected"
+    got = analyze(f32, cfg, conda_exe(cfg))
+    assert not got.get("errors"), got
+    assert got["duration_sec"] is not None, got
+    assert got["bpm_measured"] is not None, f"float32 must reach the analyser: {got}"
+    fake = tmp / "not_audio.wav"
+    fake.write_bytes(b"STUB not audio")
+    assert not looks_like_wav(fake)
+    assert analyze(fake, cfg, conda_exe(cfg)).get("errors"), "a placeholder must be skipped"
+    print("  float32 wav is analysed; a .wav-named placeholder is skipped without a subprocess")
+
     # --- a missing env must degrade, never raise -------------------------------
     broken = dict(cfg)
     broken["analysis"] = {"enabled": True, "env": "tools/does_not_exist/env"}

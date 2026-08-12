@@ -46,13 +46,52 @@ TRACK_NAMES = [
 ]
 
 # `arrange` modes (SPEC §5) -> ACE-Step task types (constants.TASK_INSTRUCTIONS)
+#
+# The distinction that matters in practice, straight from their docs:
+#   lego  — "Generate a specific instrument track IN CONTEXT OF existing audio" (a new,
+#           complementary part; the model writes its own notes)
+#   cover — "TRANSFORM existing audio while MAINTAINING STRUCTURE, changing style/timbre"
+#           (your notes, different sound)
+# Asking `lego` to re-voice a melody yields a different melody, and it is doing exactly what it
+# was asked. Re-timbring a part you already played is `cover`.
 ARRANGE_MODES = {
     "text2music": "text2music",
-    "singing2accom": "cover",   # generate accompaniment conditioned on the input audio
+    "cover": "cover",           # keep the source's structure, change its style/timbre
+    "singing2accom": "cover",   # SPEC §5's name for the same task type
     "repaint": "repaint",
 }
 
 AUDIO_CONDITIONED = {"cover", "repaint", "lego", "extract", "complete"}
+
+# Tasks where cli.py skips the 5Hz LM entirely (inference.py `skip_lm_tasks`). Matters because
+# the LM is what rewrites the caption — see COT_CAPTION_DEFAULT.
+LM_SKIPPED = {"cover", "cover-nofsq", "repaint", "extract"}
+
+# `use_cot_caption` defaults to True upstream and, unlike the metadata fields, it replaces the
+# caption **unconditionally** — `dit_input_caption = lm_generated_metadata.get("caption", ...)`
+# with no check for whether the user wrote one. So a carefully worded caption can be silently
+# swapped for the LM's paraphrase, which is the opposite of a control surface. Off by default;
+# set `use_cot_caption: true` to opt back in.
+# (Metadata is safe by contrast: bpm/keyscale/timesignature/duration are only filled in when the
+# user left them empty, so values imported from the DAW are never overridden.)
+COT_CAPTION_DEFAULT = False
+
+# 0 = pure noise, i.e. the source is ignored; 1 = closest to the source. Upstream defaults to
+# **0.0**, which makes `cover` behave like text2music — the same class of trap as shipping
+# turbo's inference_steps for a base model. `cover` exists to keep the source's structure, so a
+# default that discards it is useless here.
+COVER_NOISE_STRENGTH_DEFAULT = 0.7
+
+# constants.py: DURATION_MIN = 10, DURATION_MAX = 600. Their docs repeat it — "Target audio
+# length in seconds (10-600)" and "Short clips: 10-20 seconds minimum".
+#
+# This is not a soft preference. Every early take here was 7.5-8 s, taken straight from the
+# REAPER item, and every one came back wrong in the same ways: audio that stops a third of the
+# way through and silence after it, an instrument that ignores the request, a smeared tone. The
+# model was being asked for something shorter than it supports, and nothing else — caption
+# wording, lego-vs-cover, the negative prompt — could compensate for that.
+DURATION_MIN = 10.0
+DURATION_MAX = 600.0
 
 # Tasks upstream restricts to a *base* checkpoint (cli.py filters the model list to names
 # containing "base" for these).
@@ -130,6 +169,8 @@ class AceStepAdapter:
     def _task_type(self, params: dict) -> str:
         if self.op == "stemgen":
             return "lego"
+        if self.op == "extract":
+            return "extract"
         if self.op == "arrange":
             mode = str(params.get("mode", "text2music"))
             if mode not in ARRANGE_MODES:
@@ -183,16 +224,16 @@ class AceStepAdapter:
                 )
             cfg["src_audio"] = str(src)
 
-        if task_type == "lego":
+        if task_type in {"lego", "extract"}:
             track = p.get("target_instrument")
             if not track:
-                raise ValueError("stemgen requires params.target_instrument")
+                raise ValueError(f"{self.op} requires params.target_instrument")
             if track not in TRACK_NAMES:
                 raise ValueError(
                     f"target_instrument {track!r} is not an ACE-Step track; expected one of "
                     f"{TRACK_NAMES}"
                 )
-            cfg["lego_track"] = track
+            cfg["lego_track" if task_type == "lego" else "extract_track"] = track
             # lego/extract/complete are base-model-only upstream; XL (4B) would not fit 8 GB
             # anyway (9.0 GB of weights). Leave unset to let cli.py pick a base checkpoint.
             if p.get("decoder") in {"4b", "xl"}:
@@ -200,6 +241,15 @@ class AceStepAdapter:
                     "the 4B/XL decoder needs ~9.0 GB for weights alone and cannot run on this "
                     "8 GB GPU (SPEC §11); stemgen requires a base checkpoint"
                 )
+
+        # The LM only runs for tasks outside LM_SKIPPED, so the caption-rewrite guard is only
+        # meaningful there. Setting it regardless is harmless and keeps the config explicit.
+        if task_type not in LM_SKIPPED:
+            cfg["use_cot_caption"] = bool(p.get("use_cot_caption", COT_CAPTION_DEFAULT))
+
+        if task_type in {"cover", "cover-nofsq"}:
+            cfg["cover_noise_strength"] = float(
+                p.get("cover_noise_strength", COVER_NOISE_STRENGTH_DEFAULT))
 
         if task_type == "repaint":
             cfg["repainting_start"] = float(p.get("repainting_start", 0.0))
@@ -217,10 +267,60 @@ class AceStepAdapter:
             "caption", "prompt", "lyrics", "duration", "bpm", "keyscale", "timesignature",
             "vocal_language", "instrumental", "seed", "inference_steps", "guidance_scale", "shift",
             "instruction", "audio_cover_strength", "checkpoint_dir", "lm_model_path",
-            "config_path",
+            "config_path", "reference_audio", "global_caption",
+            # CoT gates. Metadata gap-filling is safe (only used when the field is empty), so
+            # these stay available rather than pinned.
+            "use_cot_metas", "use_cot_language", "use_constrained_decoding",
+            # Sampler / guidance. Exposed because they are the levers that change *quality*
+            # rather than content, and the shipped defaults already proved wrong once.
+            "infer_method", "sampler_mode", "use_adg",
+            "cfg_interval_start", "cfg_interval_end", "timesteps",
+            # LM sampling — how adventurous the token model is.
+            "lm_temperature", "lm_cfg_scale", "lm_top_k", "lm_top_p",
+            # Output shaping, so a take does not need a separate pass just to be usable.
+            "enable_normalization", "normalization_db",
+            "fade_in_duration", "fade_out_duration",
+            # Variation around an existing result, cheaper than a fresh generation.
+            "retake_seed", "retake_variance",
+            # Repaint refinement.
+            "repaint_mode", "repaint_strength", "chunk_mask_mode",
+            "repaint_latent_crossfade_frames", "repaint_wav_crossfade_sec",
+            # Cover closeness (also set explicitly above with a usable default).
+            "cover_noise_strength",
+            # Says what to avoid rather than what to make. Worth having: a `drums` request came
+            # back with the source's power chords baked in, and "guitar, synth, chords" here is
+            # the direct lever against that kind of bleed.
+            "lm_negative_prompt",
         ):
             if key in p:
                 cfg[key] = p[key]
+
+        notes: list[str] = []
+
+        # Duration must land inside the model's supported range, or the output is unusable in
+        # ways that look like every other problem. Raised rather than refused: a 10 s render for
+        # a 7 s part is trimmable in the DAW, whereas a 7 s request is simply broken. Said out
+        # loud in the log, because the take will be longer than the item that asked for it.
+        requested_duration = cfg.get("duration")
+        if requested_duration is not None:
+            duration = float(requested_duration)
+            if duration > DURATION_MAX:
+                raise ValueError(
+                    f"duration {duration:g}s exceeds ACE-Step's maximum of {DURATION_MAX:g}s")
+            if 0 < duration < DURATION_MIN:
+                cfg["duration"] = DURATION_MIN
+                notes.append(
+                    f"[adapter] duration raised {duration:g}s -> {DURATION_MIN:g}s: ACE-Step "
+                    f"supports {DURATION_MIN:g}-{DURATION_MAX:g}s and produces truncated, "
+                    "off-target audio below that. Trim the extra tail in the DAW."
+                )
+
+        # Their docs cap the caption at 512 characters. Truncating silently would change what the
+        # model is told without saying so, so refuse instead.
+        caption_text = cfg.get("caption") or ""
+        if len(caption_text) > 512:
+            raise ValueError(
+                f"caption is {len(caption_text)} characters; ACE-Step accepts at most 512")
 
         # Diffusion steps must match the checkpoint class, not the shipped default (see
         # BASE_MODEL_INFERENCE_STEPS). Only applied where we know a base checkpoint is forced.
@@ -256,7 +356,14 @@ class AceStepAdapter:
             output_dir=ctx.take_dir,
             tool=self.tool,
             timeout_sec=ctx.timeout_sec,
-            preamble=[f"[adapter] acestep task_type={task_type} config={config_path.name}"],
+            preamble=[
+                f"[adapter] acestep task_type={task_type} config={config_path.name}",
+            ] + notes + ([
+                "[adapter] extract is DIFFUSION, not separation: it generates a plausible "
+                "isolated take rather than cutting one out. Use `separate` (Demucs) for clean "
+                "stems; extract earns its place on vocabulary (12 named instruments vs 4). "
+                "Third-party or real recordings only — never generated audio (SPEC 3.2)."
+            ] if task_type == "extract" else []),
             expect_outputs="*.wav",
         )
 
@@ -271,7 +378,7 @@ class AceStepAdapter:
         wavs = [p for p in outputs if p.suffix.lower() == ".wav"]
         if len(wavs) != 1:
             return  # batch > 1 or nothing produced: leave the tool's names alone
-        if self.op == "stemgen":
+        if self.op in {"stemgen", "extract"}:
             wanted = f"{ctx.params.get('target_instrument', 'stem')}.wav"
         elif self.op == "arrange":
             wanted = "arrangement.wav"

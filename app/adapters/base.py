@@ -26,6 +26,7 @@ _OUTPUTS: dict[str, Callable[[dict], list[str]]] = {
     "voice": lambda p: ["voice_converted.wav"],
     "transcribe": lambda p: [f"{p.get('name', 'transcription')}.mid"],
     "separate": lambda p: ["vocals.wav", "drums.wav", "bass.wav", "other.wav"],
+    "extract": lambda p: [f"{p.get('target_instrument', 'stem')}.wav"],
     "bed": lambda p: ["bed.wav"],
     "longform": lambda p: ["longform.wav"],
     "master": lambda p: ["master.wav"],
@@ -94,7 +95,8 @@ def _register_real_adapters() -> None:
     # that has a timeout.
     from .acestep import AceStepAdapter
 
-    for op in ("stemgen", "arrange"):
+    # One adapter, several ops (SPEC §5): they differ only by task type and checkpoint.
+    for op in ("stemgen", "arrange", "extract"):
         _REGISTRY[op] = AceStepAdapter(op)
 
 

@@ -44,6 +44,16 @@ def parse(spec, take: Path) -> dict:
         return tomllib.load(fh)
 
 
+def expect_error(fn, needle: str):
+    """Assert the adapter refuses up front rather than letting the tool discover the problem."""
+    try:
+        fn()
+    except ValueError as exc:
+        assert needle in str(exc).lower(), f"wrong error: {exc}"
+        return
+    raise AssertionError(f"expected a ValueError containing {needle!r}")
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="so_ace_"))
 
@@ -101,14 +111,43 @@ def main() -> int:
     assert parse(explicit, tmp / "cap")["caption"] == "warm sub bass", "a real caption must win"
     print("  lego gets a caption: defaulted when absent, user's kept when given")
 
+    # A negative prompt is the direct lever against source bleed (a `drums` request came back
+    # carrying the reference's power chords).
+    neg = parse(AceStepAdapter("stemgen").build(
+        ctx("stemgen", {"target_instrument": "drums", "lm_negative_prompt": "guitar, synth"},
+            tmp / "neg")), tmp / "neg")
+    assert neg["lm_negative_prompt"] == "guitar, synth", neg
+    print("  lm_negative_prompt passes through (suppresses unwanted content)")
+
+    # The LM runs for lego and rewrites the caption unconditionally when use_cot_caption is on
+    # (inference.py: dit_input_caption = lm_generated_metadata.get("caption", ...) with no guard).
+    # A silently paraphrased caption defeats the point of writing one.
+    assert cfg["use_cot_caption"] is False, "the user's caption must reach the DiT verbatim"
+    on = parse(AceStepAdapter("stemgen").build(
+        ctx("stemgen", {"target_instrument": "drums", "use_cot_caption": True}, tmp / "cot")),
+        tmp / "cot")
+    assert on["use_cot_caption"] is True, "opting back in must still work"
+    print("  use_cot_caption off by default: the caption is not paraphrased behind your back")
+
     # --- arrange modes ---------------------------------------------------------
     for mode, expected in [("text2music", "text2music"), ("repaint", "repaint"),
-                           ("singing2accom", "cover")]:
+                           ("cover", "cover"), ("singing2accom", "cover")]:
         s = AceStepAdapter("arrange").build(
             ctx("arrange", {"mode": mode, "caption": "sparse ambient"}, tmp / f"m_{mode}"))
         c = parse(s, tmp / f"m_{mode}")
         assert c["task_type"] == expected, (mode, c)
     print("  arrange modes -> text2music / repaint / cover")
+
+    # cover keeps the SOURCE's structure — but upstream defaults cover_noise_strength to 0.0,
+    # documented as "pure noise (no cover)", which throws the source away and makes cover behave
+    # like text2music. Same class of trap as shipping turbo's inference_steps for a base model.
+    cov = parse(AceStepAdapter("arrange").build(
+        ctx("arrange", {"mode": "cover", "caption": "distorted guitar"}, tmp / "cov")), tmp / "cov")
+    assert cov["task_type"] == "cover"
+    assert 0.3 <= cov["cover_noise_strength"] <= 1.0, (
+        f"cover must actually follow the source, got {cov.get('cover_noise_strength')}")
+    assert "use_cot_caption" not in cov, "cover skips the LM, so the CoT gate is irrelevant there"
+    print("  cover follows the source by default (noise_strength well above upstream's 0.0)")
 
     # repaint: cli.py rejects end <= start unless end is exactly -1, so the default must be -1
     c = parse(AceStepAdapter("arrange").build(
@@ -124,15 +163,45 @@ def main() -> int:
     assert "src_audio" not in c and c["caption"] == "ambient drone"
     print("  text2music needs no source audio")
 
-    # --- guardrails ------------------------------------------------------------
-    def expect_error(fn, needle: str):
-        try:
-            fn()
-        except ValueError as exc:
-            assert needle in str(exc).lower(), f"wrong error: {exc}"
-            return
-        raise AssertionError(f"expected a ValueError containing {needle!r}")
+    # --- duration must respect the model's supported range ---------------------
+    # constants.py: DURATION_MIN=10, DURATION_MAX=600, and the docs say "10-20 seconds minimum".
+    # Every early take here was 7.5-8s straight from the REAPER item, and every one came back
+    # truncated and off-target. Nothing about the caption or the task type could fix that.
+    short = AceStepAdapter("stemgen").build(
+        ctx("stemgen", {"target_instrument": "drums", "duration": 7.5}, tmp / "short"))
+    sc = parse(short, tmp / "short")
+    assert sc["duration"] == 10.0, f"a sub-minimum duration must be raised, got {sc['duration']}"
+    assert any("duration raised" in n for n in short.preamble), (
+        "silently changing the length would be worse than the bug")
+    ok_dur = parse(AceStepAdapter("stemgen").build(
+        ctx("stemgen", {"target_instrument": "drums", "duration": 30}, tmp / "dur")), tmp / "dur")
+    assert ok_dur["duration"] == 30, "a valid duration must pass through untouched"
+    expect_error(
+        lambda: AceStepAdapter("stemgen").build(
+            ctx("stemgen", {"target_instrument": "drums", "duration": 900}, tmp / "long")),
+        "maximum")
+    print("  duration clamped up to the 10s minimum, announced; over 600s refused")
 
+    # --- extract: generative isolation, distinct from Demucs -------------------
+    ex = AceStepAdapter("extract").build(
+        ctx("extract", {"target_instrument": "strings"}, tmp / "ex"))
+    exc = parse(ex, tmp / "ex")
+    assert exc["task_type"] == "extract" and exc["extract_track"] == "strings", exc
+    assert "lego_track" not in exc, "extract uses extract_track, not lego_track"
+    assert exc["src_audio"].endswith("riff.wav"), "extract conditions on the mix"
+    assert 32 <= exc["inference_steps"] <= 100 and exc["shift"] == 1.0, "extract is base-only too"
+    assert "caption" not in exc, "cli.py does not require a caption for extract"
+    joined = " ".join(ex.preamble)
+    assert "DIFFUSION, not separation" in joined and "SPEC 3.2" in joined, (
+        "every extract run must state that it generates rather than separates")
+    # it names one instrument, unlike separate's fixed four
+    from app.adapters.base import expected_outputs
+    assert expected_outputs("extract", {"target_instrument": "strings"}) == ["strings.wav"]
+    assert set(expected_outputs("separate", {})) == {
+        "vocals.wav", "drums.wav", "bass.wav", "other.wav"}
+    print("  extract -> task_type=extract, extract_track, base params, 3.2 warning in the log")
+
+    # --- guardrails ------------------------------------------------------------
     expect_error(
         lambda: AceStepAdapter("stemgen").build(ctx("stemgen", {}, tmp / "e1")),
         "target_instrument",
@@ -172,6 +241,11 @@ def main() -> int:
             ctx("stemgen", {"target_instrument": "drums", "thinking": True}, tmp / "e9")),
         "thinking is not supported",
     )
+    expect_error(  # silently truncating would change what the model is told, unannounced
+        lambda: AceStepAdapter("stemgen").build(
+            ctx("stemgen", {"target_instrument": "drums", "caption": "x" * 600}, tmp / "e10")),
+        "at most 512",
+    )
     expect_error(  # lego without audio
         lambda: AceStepAdapter("stemgen").build(
             ctx("stemgen", {"target_instrument": "bass"}, tmp / "e5", with_audio=False)),
@@ -179,13 +253,13 @@ def main() -> int:
     )
     print("  rejects: missing/unknown track, 4B on 8 GB, bad mode, missing audio")
 
-    assert not ({"stemgen", "arrange"} & STUBBED_OPS), (
-        "stemgen/arrange should now route to the real AceStepAdapter, but are still stubbed"
+    assert not ({"stemgen", "arrange", "extract"} & STUBBED_OPS), (
+        "stemgen/arrange/extract should route to the real AceStepAdapter, but are still stubbed"
     )
     from app.adapters.base import get_adapter
-    assert isinstance(get_adapter("stemgen"), AceStepAdapter)
-    assert isinstance(get_adapter("arrange"), AceStepAdapter)
-    print("  registered: stemgen and arrange route to the real ACE-Step adapter")
+    for op in ("stemgen", "arrange", "extract"):
+        assert isinstance(get_adapter(op), AceStepAdapter), op
+    print("  registered: stemgen, arrange and extract all route to the ACE-Step adapter")
 
     print("\nSTAGE 3 (acestep config): PASS")
     return 0

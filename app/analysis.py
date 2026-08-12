@@ -24,7 +24,12 @@ AUDIO_SUFFIXES = {".wav", ".flac", ".mp3", ".ogg", ".aiff", ".aif"}
 
 def wav_duration_sec(path: Path) -> Optional[float]:
     """Exact duration from a PCM wav header — stdlib only, so the orchestrator stays free of
-    audio dependencies (SPEC §3.1). Returns None for anything it cannot read cheaply."""
+    audio dependencies (SPEC §3.1). Returns None for anything it cannot read cheaply.
+
+    Note the narrowness: stdlib `wave` handles integer PCM only. ACE-Step writes **float32**
+    (`pcm_f32le`), which it refuses — so this returning None says nothing about whether the file
+    is real audio. Use `looks_like_wav()` for that question.
+    """
     if path.suffix.lower() != ".wav":
         return None
     with contextlib.suppress(Exception):
@@ -33,6 +38,21 @@ def wav_duration_sec(path: Path) -> Optional[float]:
             if rate:
                 return wf.getnframes() / float(rate)
     return None
+
+
+def looks_like_wav(path: Path) -> bool:
+    """Is this a RIFF/WAVE container at all? Checked by magic bytes rather than by `wave.open`.
+
+    The distinction cost real measurements: gating analysis on `wave.open` succeeding silently
+    skipped every ACE-Step take, because those are float32 and stdlib `wave` only reads integer
+    PCM. Every generated take came back with `bpm_measured: null` (SPEC §6.2) until this split
+    the two questions apart — "is it audio" vs "can stdlib decode it".
+    """
+    with contextlib.suppress(Exception):
+        with path.open("rb") as fh:
+            head = fh.read(12)
+        return head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    return False
 
 
 def primary_audio(outputs: list[Path]) -> Optional[Path]:
@@ -90,11 +110,12 @@ def analyze(audio: Path, cfg: dict, conda_exe: Optional[str]) -> dict:
     if not env_path.exists():
         return {"errors": [f"analysis env missing: {env}"]}
 
-    # Spawning `conda run` costs several seconds. If the file is a .wav whose header will not
-    # even parse, no analyser can read it either — so skip the subprocess rather than pay for it
-    # to fail. (Stub adapters write placeholder .wav files; so does a tool that died halfway.)
-    if audio.suffix.lower() == ".wav" and wav_duration_sec(audio) is None:
-        return {"errors": [f"{audio.name} is not readable as a wav; skipped analysis"]}
+    # Spawning `conda run` costs several seconds, and a placeholder that merely *ends* in .wav
+    # can never be analysed — so skip those. The test is the RIFF/WAVE magic, NOT whether stdlib
+    # `wave` can decode it: ACE-Step writes float32, which stdlib refuses while librosa reads it
+    # perfectly well.
+    if audio.suffix.lower() == ".wav" and not looks_like_wav(audio):
+        return {"errors": [f"{audio.name} is not a RIFF/WAVE file; skipped analysis"]}
 
     cmd = [conda_exe or "conda", "run", "-p", str(env_path),
            "python", str(ANALYZER), str(audio)]

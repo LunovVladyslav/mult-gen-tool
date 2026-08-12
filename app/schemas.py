@@ -23,6 +23,7 @@ Op = Literal[
     "voice",
     "transcribe",
     "separate",
+    "extract",
     "bed",
     "longform",
     "master",
